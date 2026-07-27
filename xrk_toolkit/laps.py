@@ -22,16 +22,24 @@ def lap_times(session: Session) -> pd.DataFrame:
     return out
 
 
-def best_lap(session: Session, exclude_first: bool = True) -> pd.Series:
+def best_lap(session: Session, exclude_first: bool = True, exclude_last: bool = True) -> pd.Series:
     """Retorna a linha (Lap, LapTime, ...) da melhor volta.
 
     exclude_first: ignora a volta 1 por padrão, já que costuma ser volta de saída
     (sai dos boxes, não é volta cronometrada "limpa").
+    exclude_last: ignora a última volta por padrão, pelo mesmo motivo (costuma ser
+    volta de entrada nos boxes, parcial — sem isso ela podia "vencer" por ser mais
+    curta em distância, não por ser mais rápida de verdade).
     """
     lt = lap_times(session)
+    candidates = lt
     if exclude_first and len(lt) > 1:
-        lt = lt[lt["Lap"] != 1]
-    return lt.loc[lt["LapTime"].idxmin()]
+        candidates = candidates[candidates["Lap"] != lt["Lap"].min()]
+    if exclude_last and len(candidates) > 1:
+        candidates = candidates[candidates["Lap"] != lt["Lap"].max()]
+    if candidates.empty:
+        candidates = lt
+    return candidates.loc[candidates["LapTime"].idxmin()]
 
 
 def lap_channel(session: Session, lap_num: int, channel: str) -> pd.DataFrame:
