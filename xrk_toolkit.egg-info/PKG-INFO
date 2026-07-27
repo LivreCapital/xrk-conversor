@@ -1,0 +1,15 @@
+Metadata-Version: 2.4
+Name: xrk-toolkit
+Version: 0.1.0
+Summary: Ferramenta de análise de telemetria de kart a partir de arquivos .xrk (AiM)
+Requires-Python: >=3.9
+Requires-Dist: pyxrk
+Requires-Dist: pyarrow
+Requires-Dist: pandas
+Requires-Dist: matplotlib
+Requires-Dist: numpy
+Requires-Dist: flask
+Requires-Dist: gunicorn
+Dynamic: requires-dist
+Dynamic: requires-python
+Dynamic: summary

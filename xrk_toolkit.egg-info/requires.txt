@@ -1,0 +1,7 @@
+pyxrk
+pyarrow
+pandas
+matplotlib
+numpy
+flask
+gunicorn

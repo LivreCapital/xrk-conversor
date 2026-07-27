@@ -1,0 +1,2 @@
+[console_scripts]
+xrk-toolkit = xrk_toolkit.cli:main
