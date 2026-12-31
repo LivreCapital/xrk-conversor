@@ -185,9 +185,11 @@ def _database_url() -> str:
         # fallback local — arquivo sqlite ao lado do pacote
         db_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "kart_platform.db")
         return f"sqlite:///{db_path}"
-    # Render/Heroku às vezes dão a URL como postgres:// — SQLAlchemy 2.x quer postgresql://
-    if url.startswith("postgres://"):
-        url = "postgresql://" + url[len("postgres://"):]
+    # Aceita postgres://, postgresql:// ou postgresql+qualquercoisa:// e usa sempre o
+    # driver psycopg2 (o que está instalado no servidor).
+    url = url.strip("'\"")
+    import re
+    url = re.sub(r"^postgres(ql)?(\+\w+)?://", "postgresql+psycopg2://", url)
     return url
 
 
