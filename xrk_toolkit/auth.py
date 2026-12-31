@@ -9,7 +9,7 @@ import re
 import secrets
 from functools import wraps
 
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, current_app, jsonify, request, send_file
 from flask_login import (
     LoginManager,
     current_user,
@@ -17,6 +17,8 @@ from flask_login import (
     login_user,
     logout_user,
 )
+
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .models import User, get_session
 
@@ -39,6 +41,36 @@ def normalizar_telefone(bruto: str) -> str | None:
     if len(d) == 11 and d[2] != "9":
         return None
     return d
+
+
+# ---- token de acesso (cabeçalho Authorization) ----
+# Navegadores de celular (Safari) bloqueiam cookies entre sites diferentes. O site fica na Netlify e o
+# servidor na Render, então além do cookie o login devolve um token que o site manda em cada pedido.
+TOKEN_VALIDADE = 60 * 60 * 24 * 30  # 30 dias
+
+
+def _serializador():
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="fox-racing-token")
+
+
+def gerar_token(user: User) -> str:
+    # o pedaço da senha faz o token antigo morrer quando a senha é trocada/redefinida
+    return _serializador().dumps({"uid": user.id, "pw": (user.senha_hash or "")[-12:]})
+
+
+def _user_do_token(token: str):
+    try:
+        dados = _serializador().loads(token, max_age=TOKEN_VALIDADE)
+    except BadSignature:
+        return None
+    db = get_session()
+    try:
+        user = db.get(User, dados.get("uid"))
+        if user and (user.senha_hash or "")[-12:] == dados.get("pw"):
+            return user
+        return None
+    finally:
+        db.close()
 
 
 def _emails_admin() -> set[str]:
@@ -69,6 +101,13 @@ def init_login(app):
             return db.get(User, user_id)
         finally:
             db.close()
+
+    @login_manager.request_loader
+    def load_user_from_token(req):
+        cab = req.headers.get("Authorization", "")
+        if cab.startswith("Bearer "):
+            return _user_do_token(cab[7:].strip())
+        return None
 
     @login_manager.unauthorized_handler
     def unauthorized():
@@ -105,7 +144,7 @@ def registrar():
         db.add(user)
         db.commit()
         login_user(user, remember=True)
-        return jsonify(usuario=user.to_public_dict())
+        return jsonify(usuario=user.to_public_dict(), token=gerar_token(user))
     finally:
         db.close()
 
@@ -125,7 +164,7 @@ def login():
             user.papel = "admin"
             db.commit()
         login_user(user, remember=True)
-        return jsonify(usuario=user.to_public_dict())
+        return jsonify(usuario=user.to_public_dict(), token=gerar_token(user))
     finally:
         db.close()
 
@@ -234,7 +273,7 @@ def trocar_senha():
         user.set_senha(nova)
         user.trocar_senha = False
         db.commit()
-        return jsonify(usuario=user.to_public_dict())
+        return jsonify(usuario=user.to_public_dict(), token=gerar_token(user))
     finally:
         db.close()
 
