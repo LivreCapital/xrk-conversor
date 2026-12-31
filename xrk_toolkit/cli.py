@@ -106,7 +106,8 @@ def cmd_report(args):
 
     b = best_lap(s)
     best_num = int(b["Lap"])
-    lt_sorted = lt[lt["Lap"] != 1].sort_values("LapTime") if len(lt) > 1 else lt.sort_values("LapTime")
+    first_lap, last_lap = int(lt["Lap"].min()), int(lt["Lap"].max())
+    lt_sorted = lt[~lt["Lap"].isin({first_lap, last_lap})].sort_values("LapTime") if len(lt) > 2 else lt.sort_values("LapTime")
     second = lt_sorted.iloc[1]["Lap"] if len(lt_sorted) > 1 else best_num
     plots.plot_lap_comparison(s, best_num, int(second), out_dir / "melhor_vs_2a_melhor.png")
 

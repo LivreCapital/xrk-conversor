@@ -21,6 +21,8 @@ def session_summary(sessions: list[Session]) -> pd.DataFrame:
     for s in sessions:
         lt = lap_times(s)
         b = best_lap(s)
+        first_lap, last_lap = int(lt["Lap"].min()), int(lt["Lap"].max())
+        valid_lt = lt[~lt["Lap"].isin({first_lap, last_lap})]
         rows.append(
             {
                 "Sessao": s.label,
@@ -29,7 +31,7 @@ def session_summary(sessions: list[Session]) -> pd.DataFrame:
                 "Voltas": s.lap_count,
                 "MelhorVolta": b["LapTime"],
                 "MelhorVolta_Num": int(b["Lap"]),
-                "MediaVoltas_s": lt[lt["Lap"] != 1]["LapTime"].mean() if len(lt) > 1 else lt["LapTime"].mean(),
+                "MediaVoltas_s": valid_lt["LapTime"].mean() if len(valid_lt) > 0 else lt["LapTime"].mean(),
                 "VelMax_ms": lt["MaxSpeed_ms"].max() if "MaxSpeed_ms" in lt.columns else None,
             }
         )
