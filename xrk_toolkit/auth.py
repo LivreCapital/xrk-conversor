@@ -3,11 +3,13 @@ Cadastro, login e sessão de usuário (Flask-Login + cookie de sessão).
 """
 from __future__ import annotations
 
+import io
 import os
 import re
+import secrets
 from functools import wraps
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 from flask_login import (
     LoginManager,
     current_user,
@@ -23,6 +25,20 @@ login_manager = LoginManager()
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 SENHA_MIN = 8
+
+
+def normalizar_telefone(bruto: str) -> str | None:
+    """Devolve só os dígitos (DDD + número) ou None se não parecer um celular/telefone brasileiro."""
+    d = re.sub(r"\D", "", bruto or "")
+    if len(d) in (12, 13) and d.startswith("55"):
+        d = d[2:]
+    if len(d) not in (10, 11):
+        return None
+    if not (11 <= int(d[:2]) <= 99):
+        return None
+    if len(d) == 11 and d[2] != "9":
+        return None
+    return d
 
 
 def _emails_admin() -> set[str]:
@@ -65,11 +81,14 @@ def registrar():
     nome = (data.get("nome") or "").strip()
     email = (data.get("email") or "").strip().lower()
     senha = data.get("senha") or ""
+    telefone = normalizar_telefone(data.get("telefone"))
 
     if not nome or not email or not senha:
         return jsonify(error="Preencha nome, e-mail e senha."), 400
     if not EMAIL_RE.match(email):
         return jsonify(error="E-mail inválido."), 400
+    if not telefone:
+        return jsonify(error="Informe um celular válido com DDD, por exemplo (62) 99999-9999."), 400
     if len(senha) < SENHA_MIN:
         return jsonify(error=f"A senha precisa ter pelo menos {SENHA_MIN} caracteres."), 400
 
@@ -81,7 +100,7 @@ def registrar():
         # o primeiro cadastro do sistema (ou e-mail em ADMIN_EMAILS) vira administrador
         primeiro = db.query(User).count() == 0
         papel = "admin" if (primeiro or email in _emails_admin()) else "piloto"
-        user = User(nome=nome, email=email, papel=papel)
+        user = User(nome=nome, email=email, papel=papel, telefone=telefone)
         user.set_senha(senha)
         db.add(user)
         db.commit()
@@ -155,5 +174,115 @@ def mudar_papel(user_id):
         alvo.papel = novo
         db.commit()
         return jsonify(usuario=alvo.to_public_dict())
+    finally:
+        db.close()
+
+
+
+# ---------------- perfil da própria pessoa ----------------
+
+@auth_bp.route("/perfil", methods=["POST"])
+@login_required
+def atualizar_perfil():
+    data = request.get_json(silent=True) or {}
+    db = get_session()
+    try:
+        user = db.get(User, current_user.id)
+        if "nome" in data:
+            nome = (data.get("nome") or "").strip()
+            if not nome:
+                return jsonify(error="O nome não pode ficar vazio."), 400
+            user.nome = nome
+        if "telefone" in data:
+            tel = normalizar_telefone(data.get("telefone"))
+            if not tel:
+                return jsonify(error="Informe um celular válido com DDD, por exemplo (62) 99999-9999."), 400
+            user.telefone = tel
+        if "email" in data:
+            novo = (data.get("email") or "").strip().lower()
+            if novo != user.email:
+                if not EMAIL_RE.match(novo):
+                    return jsonify(error="E-mail inválido."), 400
+                if not user.checar_senha(data.get("senha_atual") or ""):
+                    return jsonify(error="Para trocar o e-mail, digite sua senha atual."), 400
+                if db.query(User).filter(User.email == novo, User.id != user.id).first():
+                    return jsonify(error="Já existe uma conta com esse e-mail."), 409
+                user.email = novo
+                if novo in _emails_admin():
+                    user.papel = "admin"
+        db.commit()
+        return jsonify(usuario=user.to_public_dict())
+    finally:
+        db.close()
+
+
+@auth_bp.route("/senha", methods=["POST"])
+@login_required
+def trocar_senha():
+    data = request.get_json(silent=True) or {}
+    atual = data.get("senha_atual") or ""
+    nova = data.get("senha_nova") or ""
+    if len(nova) < SENHA_MIN:
+        return jsonify(error=f"A senha nova precisa ter pelo menos {SENHA_MIN} caracteres."), 400
+    db = get_session()
+    try:
+        user = db.get(User, current_user.id)
+        if not user.checar_senha(atual):
+            return jsonify(error="A senha atual está incorreta."), 400
+        if atual == nova:
+            return jsonify(error="A senha nova precisa ser diferente da atual."), 400
+        user.set_senha(nova)
+        user.trocar_senha = False
+        db.commit()
+        return jsonify(usuario=user.to_public_dict())
+    finally:
+        db.close()
+
+
+# ---------------- ações de administrador sobre outros usuários ----------------
+
+@auth_bp.route("/usuarios/<user_id>/senha-temporaria", methods=["POST"])
+@admin_required
+def senha_temporaria(user_id):
+    db = get_session()
+    try:
+        alvo = db.get(User, user_id)
+        if not alvo:
+            return jsonify(error="Usuário não encontrado."), 404
+        # sem letras/números parecidos (0/O, 1/l/I) para ficar fácil de digitar
+        alfabeto = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+        temp = "".join(secrets.choice(alfabeto) for _ in range(10))
+        alvo.set_senha(temp)
+        alvo.trocar_senha = True
+        db.commit()
+        return jsonify(usuario=alvo.to_public_dict(), senha_temporaria=temp)
+    finally:
+        db.close()
+
+
+@auth_bp.route("/usuarios/exportar", methods=["GET"])
+@admin_required
+def exportar_usuarios():
+    from openpyxl import Workbook
+
+    db = get_session()
+    try:
+        usuarios = db.query(User).order_by(User.criado_em).all()
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Usuários"
+        ws.append(["Nome", "E-mail", "Celular", "Papel", "Cadastro em"])
+        for u in usuarios:
+            t = u.telefone or ""
+            tel = f"({t[:2]}) {t[2:-4]}-{t[-4:]}" if len(t) >= 10 else ""
+            ws.append([u.nome, u.email, tel, u.papel or "piloto",
+                       u.criado_em.strftime("%d/%m/%Y %H:%M") if u.criado_em else ""])
+        for col, larg in zip("ABCDE", (30, 34, 18, 10, 18)):
+            ws.column_dimensions[col].width = larg
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return send_file(buf, as_attachment=True, download_name="usuarios_fox_racing.xlsx",
+                         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     finally:
         db.close()

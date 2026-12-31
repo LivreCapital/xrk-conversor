@@ -50,6 +50,8 @@ class User(Base, UserMixin):
     email = Column(String, nullable=False, unique=True, index=True)
     senha_hash = Column(String, nullable=False)
     papel = Column(String, nullable=False, default="piloto", server_default="piloto")  # "admin" | "piloto"
+    telefone = Column(String, nullable=True)  # só dígitos com DDD, ex.: 62999998888
+    trocar_senha = Column(Boolean, nullable=False, default=False, server_default="false")  # senha temporária: exige trocar
     criado_em = Column(DateTime, default=now)
 
     sessoes = relationship("TelemetrySession", back_populates="usuario", cascade="all, delete-orphan")
@@ -62,7 +64,10 @@ class User(Base, UserMixin):
         return check_password_hash(self.senha_hash, senha)
 
     def to_public_dict(self) -> dict:
-        return {"id": self.id, "nome": self.nome, "email": self.email, "papel": self.papel or "piloto"}
+        return {
+            "id": self.id, "nome": self.nome, "email": self.email, "papel": self.papel or "piloto",
+            "telefone": self.telefone or "", "trocar_senha": bool(self.trocar_senha),
+        }
 
 
 class TelemetrySession(Base):
@@ -201,12 +206,22 @@ def init_db():
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     _engine = create_engine(url, connect_args=connect_args)
     Base.metadata.create_all(_engine)
-    # bancos criados antes do campo "papel": acrescenta a coluna sem perder dados
+    # bancos criados antes de certos campos: acrescenta as colunas sem perder dados
     try:
         from sqlalchemy import inspect, text
-        if "papel" not in [c["name"] for c in inspect(_engine).get_columns("users")]:
-            with _engine.begin() as conn:
-                conn.execute(text("ALTER TABLE users ADD COLUMN papel VARCHAR NOT NULL DEFAULT 'piloto'"))
+        cols = [c["name"] for c in inspect(_engine).get_columns("users")]
+        extras = {
+            "papel": "VARCHAR NOT NULL DEFAULT 'piloto'",
+            "telefone": "VARCHAR",
+            "trocar_senha": "BOOLEAN NOT NULL DEFAULT false",
+        }
+        for nome_col, ddl in extras.items():
+            if nome_col not in cols:
+                try:
+                    with _engine.begin() as conn:
+                        conn.execute(text(f"ALTER TABLE users ADD COLUMN {nome_col} {ddl}"))
+                except Exception:
+                    pass
     except Exception:
         pass
     _SessionLocal = scoped_session(sessionmaker(bind=_engine, autoflush=False, autocommit=False))
